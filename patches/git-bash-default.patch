@@ -1,8 +1,8 @@
 diff --git a/codex-rs/core/src/shell_tests.rs b/codex-rs/core/src/shell_tests.rs
-index 0963ef8..cf1a81a 100644
+index 1077aba..e940114 100644
 --- a/codex-rs/core/src/shell_tests.rs
 +++ b/codex-rs/core/src/shell_tests.rs
-@@ -164,15 +164,15 @@ async fn test_current_shell_detects_zsh() {
+@@ -227,15 +227,15 @@ async fn test_current_shell_detects_zsh() {
  }
  
  #[tokio::test]
@@ -24,10 +24,10 @@ index 0963ef8..cf1a81a 100644
  
  #[test]
 diff --git a/codex-rs/shell-command/src/shell_detect.rs b/codex-rs/shell-command/src/shell_detect.rs
-index c74532c..c80e065 100644
+index 08df3ef..6388c00 100644
 --- a/codex-rs/shell-command/src/shell_detect.rs
 +++ b/codex-rs/shell-command/src/shell_detect.rs
-@@ -226,9 +226,16 @@ fn get_zsh_shell() -> Option<DetectedShell> {
+@@ -250,9 +250,16 @@ fn get_zsh_shell() -> Option<DetectedShell> {
      })
  }
  
@@ -44,8 +44,8 @@ index c74532c..c80e065 100644
      let shell_path = get_shell_path(ShellType::Bash, "bash", BASH_FALLBACK_PATHS);
  
      shell_path.map(|shell_path| DetectedShell {
-@@ -347,9 +354,50 @@ pub fn default_user_shell() -> DetectedShell {
-     default_user_shell_from_path(get_user_shell_path())
+@@ -367,7 +374,50 @@ pub fn get_shell(shell_type: ShellType) -> Option<DetectedShell> {
+     }
  }
  
 +#[cfg(windows)]
@@ -87,16 +87,15 @@ index c74532c..c80e065 100644
 +    })
 +}
 +
- pub fn default_user_shell_from_path(user_shell_path: Option<PathBuf>) -> DetectedShell {
-     if cfg!(windows) {
--        get_shell(ShellType::PowerShell).unwrap_or_else(ultimate_fallback_shell)
-+        get_shell(ShellType::Bash)
-+            .or_else(|| get_shell(ShellType::PowerShell))
-+            .unwrap_or_else(ultimate_fallback_shell)
-     } else {
-         let user_default_shell = user_shell_path
-             .and_then(|shell| detect_shell_type(&shell))
-@@ -374,6 +422,80 @@ mod tests {
+ pub fn default_user_shell() -> DetectedShell {
++    #[cfg(windows)]
++    if let Some(shell) = get_shell(ShellType::Bash) {
++        return shell;
++    }
+     #[cfg(windows)]
+     let path = std::env::var_os("CODEX_POWERSHELL_PATH").map(PathBuf::from);
+     #[cfg(not(windows))]
+@@ -453,6 +503,80 @@ mod tests {
      use super::*;
      use pretty_assertions::assert_eq;
  
@@ -174,6 +173,6 @@ index c74532c..c80e065 100644
 +        Ok(())
 +    }
 +
+     #[cfg(windows)]
      #[test]
-     fn elevated_sandbox_filter_rejects_store_and_script_powershell_paths() {
-         for path in [
+     fn windows_shell_tracks_powershell_installation_and_removal() -> anyhow::Result<()> {
