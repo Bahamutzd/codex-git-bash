@@ -85,6 +85,11 @@ jobs:
         with:
           python-version: '3.12'
 
+      # 放在编译之前，官方 npm 包不可用或目录结构变化时可以尽早失败。
+      - name: Download official npm package
+        shell: pwsh
+        run: python scripts/pack-npm.py fetch "${{ needs.resolve.outputs.version }}"
+
       - name: Prepare upstream version and toolchain
         id: prepare
         run: python scripts/prepare.py
@@ -148,6 +153,17 @@ jobs:
           ) | Set-Content artifact-metadata.txt
           Copy-Item $exe codex.exe
 
+      - name: Package and verify npm install
+        shell: pwsh
+        run: |
+          python scripts/pack-npm.py pack codex.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python scripts/pack-npm.py verify "${{ needs.resolve.outputs.version }}"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $package = "codex-npm-win32-x64.tgz"
+          $hash = (Get-FileHash $package -Algorithm SHA256).Hash.ToLowerInvariant()
+          "${hash}  $package" | Add-Content SHA256SUMS.txt
+
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -169,7 +185,11 @@ jobs:
           $tag = "codex-git-bash-${{ needs.resolve.outputs.version }}-$('${{ github.sha }}'.Substring(0,12))"
           gh release view $tag *> $null
           if ($LASTEXITCODE -ne 0) {
-            gh release create $tag codex.exe SHA256SUMS.txt artifact-metadata.txt `
+            gh release create $tag codex.exe codex-npm-win32-x64.tgz SHA256SUMS.txt artifact-metadata.txt `
+              --latest=false `
               --title "Codex ${{ needs.resolve.outputs.version }} Git Bash" `
-              --notes "Built from official ${{ needs.resolve.outputs.ref }} with Git Bash default-shell patch."
+              --notes "Built from official ${{ needs.resolve.outputs.ref }} with Git Bash default-shell and release update-source patches."
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
+          python scripts/mark-latest-release.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

@@ -176,3 +176,132 @@ index 08df3ef..6388c00 100644
      #[cfg(windows)]
      #[test]
      fn windows_shell_tracks_powershell_installation_and_removal() -> anyhow::Result<()> {
+diff --git a/codex-rs/tui/src/update_action.rs b/codex-rs/tui/src/update_action.rs
+index 7b3433e..4c07130 100644
+--- a/codex-rs/tui/src/update_action.rs
++++ b/codex-rs/tui/src/update_action.rs
+@@ -5,12 +5,16 @@ use codex_install_context::InstallMethod;
+ #[cfg(any(not(debug_assertions), test))]
+ use codex_install_context::StandalonePlatform;
+ 
++/// 构建仓库随 Release 发布的 npm 安装包，内含自编译的 `codex.exe` 和官方配套文件。
++const NPM_BUILD_PACKAGE_URL: &str =
++    "https://github.com/Bahamutzd/codex-git-bash/releases/latest/download/codex-npm-win32-x64.tgz";
++
+ /// Update action the CLI should perform after the TUI exits.
+ #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+ pub enum UpdateAction {
+     /// Replace the local daemon after restoring the terminal.
+     Daemon(DaemonUpdateSource),
+-    /// Update via `npm install -g @openai/codex@latest`.
++    /// 通过 `npm install -g` 安装构建仓库最新 Release 中的安装包。
+     NpmGlobalLatest,
+     /// Update via `bun install -g @openai/codex@latest`.
+     BunGlobalLatest,
+@@ -47,7 +51,16 @@ impl UpdateAction {
+     pub fn command_args(self) -> (&'static str, &'static [&'static str]) {
+         match self {
+             UpdateAction::Daemon(source) => ("codex", source.command_args()),
+-            UpdateAction::NpmGlobalLatest => ("npm", &["install", "-g", "@openai/codex"]),
++            // npm 12 起默认禁止从网址安装，需要显式放行顶层安装包。
++            UpdateAction::NpmGlobalLatest => (
++                "npm",
++                &[
++                    "install",
++                    "-g",
++                    "--allow-remote=root",
++                    NPM_BUILD_PACKAGE_URL,
++                ],
++            ),
+             UpdateAction::BunGlobalLatest => ("bun", &["install", "-g", "@openai/codex"]),
+             UpdateAction::VitePlusGlobalLatest => ("vp", &["install", "-g", "@openai/codex"]),
+             UpdateAction::PnpmGlobalLatest => ("pnpm", &["add", "-g", "@openai/codex"]),
+diff --git a/codex-rs/tui/src/update_versions.rs b/codex-rs/tui/src/update_versions.rs
+index b0aa3de..2388afd 100644
+--- a/codex-rs/tui/src/update_versions.rs
++++ b/codex-rs/tui/src/update_versions.rs
+@@ -14,6 +14,18 @@ pub(crate) fn extract_version_from_latest_tag(latest_tag_name: &str) -> anyhow::
+         .ok_or_else(|| anyhow::anyhow!("Failed to parse latest tag name '{latest_tag_name}'"))
+ }
+ 
++/// 从构建仓库的标签 `codex-git-bash-<版本>-<补丁提交>` 中提取版本号。
++#[cfg(any(not(debug_assertions), test))]
++pub(crate) fn extract_version_from_build_tag(tag_name: &str) -> anyhow::Result<String> {
++    tag_name
++        .strip_prefix("codex-git-bash-")
++        .and_then(|rest| rest.split_once('-'))
++        .map(|(version, _)| version)
++        .filter(|version| parse_version(version).is_some())
++        .map(str::to_owned)
++        .ok_or_else(|| anyhow::anyhow!("Failed to parse build tag name '{tag_name}'"))
++}
++
+ #[cfg(any(not(debug_assertions), test))]
+ pub(crate) fn is_source_build_version(version: &str) -> bool {
+     parse_version(version) == Some((0, 0, 0))
+@@ -70,6 +82,22 @@ mod tests {
+         assert!(extract_version_from_latest_tag("v1.5.0").is_err());
+     }
+ 
++    #[test]
++    fn extracts_version_from_build_tag() {
++        assert_eq!(
++            extract_version_from_build_tag("codex-git-bash-1.5.0-0123456789ab")
++                .expect("failed to parse version"),
++            "1.5.0"
++        );
++        for tag in [
++            "rust-v1.5.0",
++            "codex-git-bash-1.5.0",
++            "codex-git-bash-latest-0123456789ab",
++        ] {
++            assert!(extract_version_from_build_tag(tag).is_err());
++        }
++    }
++
+     #[test]
+     fn prerelease_version_is_not_considered_newer() {
+         assert_eq!(is_newer("0.11.0-beta.1", "0.11.0"), None);
+diff --git a/codex-rs/tui/src/updates.rs b/codex-rs/tui/src/updates.rs
+index 9bbdf31..b7acdb3 100644
+--- a/codex-rs/tui/src/updates.rs
++++ b/codex-rs/tui/src/updates.rs
+@@ -5,6 +5,7 @@ use crate::npm_registry;
+ use crate::npm_registry::NpmPackageInfo;
+ use crate::update_action;
+ use crate::update_action::UpdateAction;
++use crate::update_versions::extract_version_from_build_tag;
+ use crate::update_versions::extract_version_from_latest_tag;
+ use crate::update_versions::is_newer;
+ use crate::update_versions::is_source_build_version;
+@@ -60,6 +61,8 @@ pub fn get_upgrade_version(config: &Config) -> Option<String> {
+ // We use the latest version from the cask if installation is via homebrew - homebrew does not immediately pick up the latest release and can lag behind.
+ const HOMEBREW_CASK_API_URL: &str = "https://formulae.brew.sh/api/cask/codex.json";
+ const LATEST_RELEASE_URL: &str = "https://api.github.com/repos/openai/codex/releases/latest";
++const LATEST_BUILD_RELEASE_URL: &str =
++    "https://api.github.com/repos/Bahamutzd/codex-git-bash/releases/latest";
+ 
+ #[derive(Deserialize, Debug, Clone)]
+ struct ReleaseInfo {
+@@ -94,8 +97,19 @@ async fn check_for_update(
+                 .await?;
+             version
+         }
+-        Some(UpdateAction::NpmGlobalLatest)
+-        | Some(UpdateAction::BunGlobalLatest)
++        // npm 更新安装构建仓库的 Release 包，版本也以该仓库为准。
++        Some(UpdateAction::NpmGlobalLatest) => {
++            let ReleaseInfo { tag_name } = client_pool
++                .get(LATEST_BUILD_RELEASE_URL)
++                .headers(default_headers())
++                .send()
++                .await?
++                .error_for_status()?
++                .json::<ReleaseInfo>()
++                .await?;
++            extract_version_from_build_tag(&tag_name)?
++        }
++        Some(UpdateAction::BunGlobalLatest)
+         | Some(UpdateAction::VitePlusGlobalLatest)
+         | Some(UpdateAction::PnpmGlobalLatest) => {
+             let latest_version = fetch_latest_github_release_version(&client_pool).await?;
